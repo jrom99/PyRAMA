@@ -10,8 +10,8 @@ Lovell et al. Structure validation by Calpha geometry: phi,psi and Cbeta deviati
 DOI: 10.1002/prot.10286
 """
 
-import sys
 import argparse
+
 from pyrama import calc_ramachandran, plot_ramachandran
 
 if __name__ == "__main__":
