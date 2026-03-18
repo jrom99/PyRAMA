@@ -1,166 +1,146 @@
 import math
-import os
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from Bio import PDB
+import polars as pl
+from Bio.PDB import PDBParser, PPBuilder
 from matplotlib import colors
+from matplotlib.axes import Axes
 
 from .config import RAMA_PREFERENCES
 
-RAMA_PREF_VALUES = None
 
+def load_ramachandran_data():
+    if "data" in next(iter(RAMA_PREFERENCES.values())):
+        return
 
-def _cache_RAMA_PREF_VALUES():
-    RAMA_PREF_VALUES = {}
-    for key, val in RAMA_PREFERENCES.items():
-        RAMA_PREF_VALUES[key] = np.zeros((360, 360), dtype=np.float64)
+    for aa_type, val in RAMA_PREFERENCES.items():
+        array = np.zeros((360, 360), dtype=np.float64)
         with open(val["file"]) as fn:
             for line in fn:
                 if line.startswith("#"):
                     continue
                 y, x, v = map(float, line.split())
 
-                ix, iy = int(x)+179, int(y)+179
-                RAMA_PREF_VALUES[key][ix:ix+2, iy:iy+2] = v
-
-    return RAMA_PREF_VALUES
-
-
-def calc_ramachandran(file_name_list):
-    """
-    Main calculation and plotting definition
-    :param file_name_list: List of PDB files to plot
-    :return: results dict by chain, with 'normals'/'outliers' keys for each chain
-    """
-    global RAMA_PREF_VALUES
-
-    if RAMA_PREF_VALUES is None:
-        RAMA_PREF_VALUES = _cache_RAMA_PREF_VALUES()
-
-    results = {}
-    # Calculate the torsion angle of the inputs
-    for inp in file_name_list:
-        if not os.path.isfile(inp):
-            continue
-        structure = PDB.PDBParser().get_structure("input_structure", inp)
-        for model in structure:
-            for chain in model:
-                chain_id = chain.id
-                # 初始化结构，兼容plot_ramachandran
-                if chain_id not in results:
-                    results[chain_id] = {"normals": {}, "outliers": {}}
-                    for key in RAMA_PREFERENCES.keys():
-                        results[chain_id]["normals"][key] = {"x": [], "y": [], "residues": []}
-                        results[chain_id]["outliers"][key] = {"x": [], "y": [], "residues": []}
-                polypeptides = PDB.PPBuilder().build_peptides(chain)
-                for poly_index, poly in enumerate(polypeptides):
-                    phi_psi = poly.get_phi_psi_list()
-                    for res_index, residue in enumerate(poly):
-                        res_name = "{}".format(residue.resname)
-                        res_num = residue.id[1]
-                        phi, psi = phi_psi[res_index]
-                        if phi and psi:
-                            if res_index + 1 < len(poly) and str(poly[res_index + 1].resname) == "PRO":
-                                aa_type = "PRE-PRO"
-                            elif res_name == "PRO":
-                                aa_type = "PRO"
-                            elif res_name == "GLY":
-                                aa_type = "GLY"
-                            else:
-                                aa_type = "General"
-                            phi_deg = math.degrees(phi)
-                            psi_deg = math.degrees(psi)
-                            residue_info = {"name": res_name, "number": res_num}
-                            if (
-                                RAMA_PREF_VALUES[aa_type][int(psi_deg) + 180][int(phi_deg) + 180]
-                                < RAMA_PREFERENCES[aa_type]["bounds"][1]
-                            ):
-                                results[chain_id]["outliers"][aa_type]["x"].append(phi_deg)
-                                results[chain_id]["outliers"][aa_type]["y"].append(psi_deg)
-                                results[chain_id]["outliers"][aa_type]["residues"].append(residue_info)
-                            else:
-                                results[chain_id]["normals"][aa_type]["x"].append(phi_deg)
-                                results[chain_id]["normals"][aa_type]["y"].append(psi_deg)
-                                results[chain_id]["normals"][aa_type]["residues"].append(residue_info)
-    return results
+                ix, iy = int(x) + 179, int(y) + 179
+                array[ix : ix + 2, iy : iy + 2] = v
+        RAMA_PREFERENCES[aa_type]["data"] = array
 
 
-def plot_ramachandran(results, output_dir=None, show_plots=True):
-    """
-    Plot Ramachandran plots for each chain separately
-    :param results: Dictionary with chain-specific data
-    :param output_dir: Directory to save plot files (if None, won't save)
-    :param show_plots: Whether to display plots (True) or just save them (False)
-    :return: List of paths to saved plot files
-    """
-    global RAMA_PREF_VALUES
-    if RAMA_PREF_VALUES is None:
-        RAMA_PREF_VALUES = _cache_RAMA_PREF_VALUES()
+def calc_ramachandran(file: str):
+    load_ramachandran_data()
 
-    saved_files = []
+    structure = PDBParser().get_structure("input_structure", file)
+    assert structure is not None
 
-    # Create a separate figure for each chain
-    for chain_id, chain_data in results.items():
-        plt.figure(figsize=(12, 10))
-        plt.suptitle(f"Ramachandran Plot - Chain {chain_id}")
+    results: dict[str, list[dict]] = {}
+    for chain in structure.get_chains():
+        results[chain.id] = []
+        polypeptides = PPBuilder().build_peptides(chain)
+        for poly in polypeptides:
+            for idx, (residue, (phi, psi)) in enumerate(zip(poly, poly.get_phi_psi_list())):
+                resname = str(residue.resname)
+                if phi is None or psi is None:
+                    continue
 
-        normals = chain_data["normals"]
-        outliers = chain_data["outliers"]
+                phi_deg, psi_deg = math.degrees(phi), math.degrees(psi)
 
-        for idx, (key, val) in enumerate(sorted(RAMA_PREFERENCES.items(), key=lambda x: x[0].lower())):
-            plt.subplot(2, 2, idx + 1)
-            plt.title(key)
-            plt.imshow(
-                RAMA_PREF_VALUES[key],
-                cmap=RAMA_PREFERENCES[key]["cmap"],
-                norm=colors.BoundaryNorm(RAMA_PREFERENCES[key]["bounds"], RAMA_PREFERENCES[key]["cmap"].N),
-                extent=(-180, 180, 180, -180),
+                if idx + 1 < len(poly) and str(poly[idx + 1].resname) == "PRO":
+                    aa_type = "PRE-PRO"
+                elif resname == "PRO":
+                    aa_type = "PRO"
+                elif resname == "GLY":
+                    aa_type = "GLY"
+                else:
+                    aa_type = "General"
+
+                prefs = RAMA_PREFERENCES[aa_type]
+
+                is_outlier = prefs["data"][int(psi_deg) + 180][int(phi_deg) + 180] < prefs["bounds"][1]
+
+                resdata = dict(
+                    resnum=int(residue.id[1]),
+                    resname=resname,
+                    phi=phi_deg,
+                    psi=psi_deg,
+                    aa_type=aa_type,
+                    is_outlier=bool(is_outlier),
+                )
+                results[chain.id].append(resdata)
+
+    return {ch: pl.from_dicts(data) for ch, data in results.items()}
+
+
+def plot_ramachandran(data: pl.DataFrame, title: str, visible_grid: bool = False, legend: str | bool = "auto"):
+    load_ramachandran_data()
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
+    fig.suptitle(title)
+
+    legend = legend == "auto" and data.n_unique("label") > 1
+
+    for i, aa_type in enumerate(["General", "GLY", "PRE-PRO", "PRO"]):
+        prefs = RAMA_PREFERENCES[aa_type]
+        ax: Axes = axes[i // 2, i % 2]
+
+        ax.set_title(aa_type)
+
+        ax.imshow(
+            prefs["data"],
+            cmap=prefs["cmap"],
+            norm=colors.BoundaryNorm(prefs["bounds"], prefs["cmap"].N),
+            extent=(-180, 180, 180, -180),
+        )
+
+        for (label, *_), subdata in data.filter(aa_type=aa_type).group_by("label"):
+            ax.scatter(data=subdata, x="phi", y="psi", c="color", label=label)
+
+        for res in data.filter(aa_type=aa_type, annotate=True).iter_rows(named=True):
+            ax.annotate(
+                f"{res['resname']}{res['resnum']}",
+                (res["phi"], res["psi"]),
+                textcoords="offset points",
+                xytext=(0, 5),
+                ha="center",
+                fontsize=7,
+                color="black",
             )
 
-            # Plot normal points
-            if normals[key]["x"]:
-                plt.scatter(normals[key]["x"], normals[key]["y"], label="Normal")
+        ax.set_xlim(-180, 180)
+        ax.set_ylim(-180, 180)
+        ax.plot([-180, 180], [0, 0], color="black")
+        ax.plot([0, 0], [-180, 180], color="black")
+        ax.set_xticks(range(-180, 181, 45))
+        ax.set_yticks(range(-180, 181, 45))
+        ax.set_xlabel(r"$\phi$")
+        ax.set_ylabel(r"$\psi$")
+        ax.grid(visible_grid)
 
-            # Plot outliers
-            if outliers[key]["x"]:
-                plt.scatter(outliers[key]["x"], outliers[key]["y"], color="red", label="Outlier")
-                # Add annotations for outliers
-                for x, y, res in zip(outliers[key]["x"], outliers[key]["y"], outliers[key]["residues"]):
-                    plt.annotate(
-                        f"{res['name']}{res['number']}",
-                        (x, y),
-                        textcoords="offset points",
-                        xytext=(0, 5),
-                        ha="center",
-                        fontsize=7,
-                        color="red",
-                    )
+        if legend:
+            ax.legend()
 
-            plt.xlim([-180, 180])
-            plt.ylim([-180, 180])
-            plt.plot([-180, 180], [0, 0], color="black")
-            plt.plot([0, 0], [-180, 180], color="black")
-            plt.locator_params(axis="x", nbins=7)
-            plt.xlabel(r"$\phi$")
-            plt.ylabel(r"$\psi$")
-            plt.grid()
+    fig.tight_layout()
 
-            if normals[key]["x"] or outliers[key]["x"]:
-                plt.legend()
+    return (fig, axes)
 
-        plt.tight_layout()
 
-        # Save plot if output directory is provided
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-            plot_file = os.path.join(output_dir, f"ramachandran_chain_{chain_id}.png")
-            plt.savefig(plot_file, dpi=300)
-            saved_files.append(plot_file)
+def main(files: list[str], outdir: str | None, show: bool):
+    fp = Path(outdir or "")
+    fp.mkdir(exist_ok=True)
 
-        if show_plots:
-            plt.show()
-        else:
-            plt.close()
+    for file in files:
+        results = calc_ramachandran(file)
+        fname = Path(file).stem
 
-    return saved_files
+        for chain, df in results.items():
+            df = df.with_columns(
+                label=pl.when("is_outlier").then(pl.lit("Outlier")).otherwise(pl.lit("Normal")),
+                color=pl.when("is_outlier").then(pl.lit("red")).otherwise(pl.lit("C0")),
+                annotate=pl.col("is_outlier")
+            )
+            fig, _ = plot_ramachandran(df, title=f"Ramachandran Plot - Chain {chain}", legend="auto")
+            fig.savefig(fp / f"ramachandran_{fname}_chain_{chain}.png")
+
+            if show:
+                plt.show()

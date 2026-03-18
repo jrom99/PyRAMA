@@ -11,5 +11,5 @@ setup(
     author='gerdos',
     author_email='gerdos@caesar.elte.hu',
     description='Ramachandran plot generator',
-    install_requires=['biopython', 'numpy', 'matplotlib']
+    install_requires=['biopython', 'numpy', 'matplotlib', 'polars']
 )
